@@ -23,6 +23,8 @@ namespace Gambler.Bot.Strategies.Helpers
         public event EventHandler OnSimulationComplete;
         public event EventHandler<BetFinisedEventArgs> OnBetSimulated;
 
+        public event EventHandler<Exception> OnSimulationError;
+        public string Error { get; private set; }
         public string serverseedhash { get; set; }
         public string serverseed { get; set; }
         public string clientseed { get; set; }
@@ -62,10 +64,16 @@ namespace Gambler.Bot.Strategies.Helpers
             this.Balance = balance;
             this.Bets = bets;
             this.Site = site;
-            this.BetSettings = OtherSettings;
+            //copy bet settings, so the simulation cannot change the live bot's settings
+            this.BetSettings = CopyHelper.CreateCopy(OtherSettings);
             this.LuckyGenerator = luckyGenerator;
             ///copy strategy
             this.DiceStrategy = CopyHelper.CreateCopy(_DiceStrategy.GetType(), _DiceStrategy) as BaseStrategy;
+            //Config is [JsonIgnore] so the serialized copy loses it - restore it from the original
+            if (this.DiceStrategy != null)
+            {
+                this.DiceStrategy.Config = _DiceStrategy.Config;
+            }
             if (this.DiceStrategy is IProgrammerMode progmode)
             {
                 (this.DiceStrategy as IProgrammerMode).CreateRuntime();
@@ -102,6 +110,7 @@ namespace Gambler.Bot.Strategies.Helpers
 
         public void Start(Games startingGame)
         {
+            this.Error = null;
             this.CurrentGame = startingGame;
             this.Stats = new SessionStats(true);
             this.SiteStats = new SiteStats();
@@ -259,8 +268,10 @@ namespace Gambler.Bot.Strategies.Helpers
             catch (Exception e)
             {
                 Running = false;
-                OnSimulationComplete?.Invoke(this, new EventArgs());
+                Error = e.ToString();
                 _Logger?.LogError(e.ToString());
+                OnSimulationError?.Invoke(this, e);
+                OnSimulationComplete?.Invoke(this, new EventArgs());
             }
         }
 
@@ -298,6 +309,10 @@ namespace Gambler.Bot.Strategies.Helpers
             }
                 
             
+            if (NewBet == null)
+            {
+                throw new InvalidOperationException("The strategy returned no bet (Reset/NextBet failed or returned null). Check the strategy and any script errors.");
+            }
             Lucky=LuckyGenerator.GetLucky(serverseed, clientseed, (int)BetsWithSeed, NewBet.Game);
             Bet betresult = null;
             if (NewBet is PlaceDiceBet pd && Lucky is DiceResult diceResult)
@@ -357,6 +372,10 @@ namespace Gambler.Bot.Strategies.Helpers
                 betresult.Profit = betresult.IsWin ? ((lb.Payout * NewBet.Amount) - NewBet.Amount) : -NewBet.Amount;
             }
 
+            if (betresult == null)
+            {
+                throw new InvalidOperationException("Simulation does not support game '" + NewBet.Game + "' for this strategy/site combination.");
+            }
             OnBetSimulated?.Invoke(this, new BetFinisedEventArgs(betresult));
             return betresult;
         }
